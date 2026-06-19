@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Illuminate\Support\Facades\Storage;
 use thiagoalessio\TesseractOCR\TesseractOCR;
 
 class CinOcrService
@@ -27,6 +28,75 @@ class CinOcrService
         }
 
         return $text ?? '';
+    }
+
+    /**
+     * Run Zonal OCR using Tesseract PHP directly on each zone.
+     * Simplified version without Python dependency.
+     *
+     * @param array<string, string> $zonePaths Paths to zone images
+     * @return array{first_name:?string,last_name:?string,birth_date:?string,birth_place:?string,cin_number:?string}
+     */
+    public function extractZonalText(array $zonePaths): array
+    {
+        $fields = [
+            'first_name' => null,
+            'last_name' => null,
+            'birth_date' => null,
+            'birth_place' => null,
+            'cin_number' => null,
+        ];
+
+        try {
+            // Convertir les chemins de stockage en chemins absolus
+            $absolutePaths = [];
+            foreach ($zonePaths as $zone => $path) {
+                $absolutePaths[$zone] = Storage::disk('public')->path($path);
+                \Log::info("Zone {$zone} path: {$absolutePaths[$zone]}, exists: " . (file_exists($absolutePaths[$zone]) ? 'yes' : 'no'));
+            }
+
+            // Extraire le texte de chaque zone avec Tesseract PHP
+            $zoneTexts = [];
+            foreach ($absolutePaths as $zone => $path) {
+                if (file_exists($path)) {
+                    $text = $this->extractText($path);
+                    $zoneTexts[$zone] = $text;
+                    \Log::info("Zone {$zone} OCR result: " . $text);
+                } else {
+                    $zoneTexts[$zone] = '';
+                    \Log::warning("Zone {$zone} file not found: {$path}");
+                }
+            }
+
+            // Mapper les résultats vers les champs
+            $fields['first_name'] = $this->cleanName($zoneTexts['firstname'] ?? '');
+            $fields['last_name'] = $this->cleanName($zoneTexts['lastname'] ?? '');
+            $fields['birth_date'] = $this->parseBirthDate($zoneTexts['birthdate'] ?? '');
+            $fields['birth_place'] = $this->cleanName($zoneTexts['birthplace'] ?? '');
+
+            // Extraire le numéro CIN depuis les zones
+            $allText = implode(' ', $zoneTexts);
+            if (preg_match('/\b([A-Z]{1,2}\s?\d{4,7})\b/u', $allText, $m)) {
+                $fields['cin_number'] = strtoupper(str_replace(' ', '', $m[1]));
+            }
+
+        } catch (\Throwable $e) {
+            \Log::error("Zonal OCR error: " . $e->getMessage());
+            report($e);
+        }
+
+        return $fields;
+    }
+
+    /**
+     * Parse birth date from OCR text (dd.mm.yyyy / dd/mm/yyyy / dd-mm-yyyy)
+     */
+    private function parseBirthDate(string $text): ?string
+    {
+        if (preg_match('/\b(\d{2})[.\/\-](\d{2})[.\/\-](\d{4})\b/', $text, $m)) {
+            return sprintf('%04d-%02d-%02d', $m[3], $m[2], $m[1]);
+        }
+        return null;
     }
 
     /**

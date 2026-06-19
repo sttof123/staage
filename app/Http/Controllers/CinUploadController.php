@@ -27,15 +27,43 @@ class CinUploadController extends Controller
      */
     public function store(Request $request): RedirectResponse
     {
-        $request->validate([
+       $req = $request->validate([
             'cin_image' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:8192'],
+            'cin_firstname' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+            'cin_lastname' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+            'cin_birthdate' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+            'cin_birthplace' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
         ]);
 
+        // Stocker l'image complète
         $path = $request->file('cin_image')->store('cin', 'public');
-        $absolute = Storage::disk('public')->path($path);
+        
+        // Stocker les zones OCR si présentes (Zonal OCR)
+        $zonePaths = [];
+        foreach (['firstname', 'lastname', 'birthdate', 'birthplace'] as $zone) {
+            if ($request->hasFile("cin_{$zone}")) {
+                $zonePaths[$zone] = $request->file("cin_{$zone}")->store('cin/zones', 'public');
+                \Log::info("Zone {$zone} reçue: " . $zonePaths[$zone]);
+            } else {
+                \Log::warning("Zone {$zone} non reçue");
+            }
+        }
 
-        $rawText = $this->ocr->extractText($absolute);
-        $fields = $this->ocr->parseFields($rawText);
+        \Log::info("Nombre de zones reçues: " . count($zonePaths));
+
+        // Utiliser le Zonal OCR si les zones sont disponibles, sinon OCR global
+        if (count($zonePaths) === 4) {
+            \Log::info("Utilisation du Zonal OCR");
+            $fields = $this->ocr->extractZonalText($zonePaths);
+            $rawText = json_encode($fields, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+            \Log::info("Résultats Zonal OCR: " . $rawText);
+        } else {
+            \Log::info("Utilisation de l'OCR global (zones manquantes)");
+            $absolute = Storage::disk('public')->path($path);
+            $rawText = $this->ocr->extractText($absolute);
+            $fields = $this->ocr->parseFields($rawText);
+            \Log::info("Résultats OCR global: " . json_encode($fields));
+        }
 
         $student = Student::create([
             'first_name' => $fields['first_name'] ?? '',
